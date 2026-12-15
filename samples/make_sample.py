@@ -52,4 +52,32 @@ con.execute("drop table import_log")
 con.execute("delete from reviews where stars <= 2")
 con.commit()
 con.close()
-print(os.path.getsize(P))
+
+# The last day of trading happened in WAL mode and was never checkpointed: those transactions live only in
+# bookshop.db-wal. Strata replays them as a row-level history.
+import shutil
+con = sqlite3.connect(P, isolation_level=None)
+con.execute("pragma journal_mode=wal")
+con.execute("pragma wal_autocheckpoint=0")
+def tx(*sql):
+    con.execute("begin")
+    for q in sql:
+        con.execute(*q) if isinstance(q, tuple) else con.execute(q)
+    con.execute("commit")
+tx(("insert into orders (customer_id, placed_at, total) values (17, '2026-12-01', 46.5)",),
+   "insert into order_items select (select max(id) from orders), 12, 1",
+   "insert into order_items select (select max(id) from orders), 431, 2")
+tx("update customers set email = 'm.okafor@protonmail.example' where id = 230")
+tx("update books set price = round(price * 1.1, 2) where id % 36 = 0")
+tx("delete from reviews where id in (select id from reviews where stars = 3 and book_id < 60 limit 3)")
+tx("update orders set total = 0 where id = 1234")
+tx("delete from order_items where order_id in (select id from orders where customer_id = 999)",
+   "delete from orders where customer_id = 999", "delete from customers where id = 999")
+for f in ("", "-wal"):
+    shutil.copy(P + f, P + f + ".keep")
+con.close()  # checkpoints and deletes the WAL, so restore the copies
+for f in ("", "-wal"):
+    shutil.move(P + f + ".keep", P + f)
+if os.path.exists(P + "-shm"):
+    os.remove(P + "-shm")
+print(os.path.getsize(P), os.path.getsize(P + "-wal"))

@@ -14,17 +14,18 @@
 <p class="dim">Each fixture database in <code>tests/fixtures</code> was written by SQLite itself (Python's sqlite3, see make_fixtures.py), along with what SQLite says it contains. Strata has to read back exactly the same.</p>
 <div id="summary">running…</div>
 <div id="list"></div>
-<script src="../sqlite.js"></script>
+<script src="../strata.js"></script>
 <script src="runner.js"></script>
 <script>
   const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-  const load = async (name) => ({
-    db: new Uint8Array(await (await fetch("fixtures/" + name)).arrayBuffer()),
-    expected: await (await fetch("fixtures/" + name + ".json")).json(),
-  });
+  const bytes = async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer());
+  const load = async (name) => {
+    const expected = await (await fetch("fixtures/" + name + ".json")).json();
+    return { db: await bytes("fixtures/" + name), wal: expected.wal ? await bytes("fixtures/" + name + "-wal") : null, expected };
+  };
   (async () => {
     const t0 = performance.now();
-    const results = await runStrataTests(Strata, load);
+    const results = await runStrataTests(await Strata.ready, load);
     const ms = performance.now() - t0;
     const passed = results.filter((r) => r.ok).length;
     document.getElementById("summary").innerHTML = `<p class="${passed === results.length ? "ok" : "bad"}">${passed} / ${results.length} passed <span class="dim">in ${ms.toFixed(0)} ms</span></p>`;

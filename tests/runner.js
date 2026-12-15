@@ -35,10 +35,10 @@ async function runStrataTests(S, load) {
     catch (e) { return e instanceof S.StrataError || e.message; }
   });
 
-  for (const name of ["types.db", "big.db", "utf16.db", "page64k.db", "deleted.db"]) {
+  for (const name of ["types.db", "big.db", "utf16.db", "page64k.db", "deleted.db", "wal.db"]) {
     let fx;
     try { fx = await load(name); } catch (e) { await test(`${name}: load fixture`, () => { throw e; }); continue; }
-    const db = S.open(fx.db), E = fx.expected;
+    const db = S.open(fx.db, fx.wal), E = fx.expected;
     await test(`${name}: header (page size ${E.page_size}, ${E.page_count} pages, ${E.encoding})`, () => {
       const h = db.header;
       if (h.pageSize !== E.page_size || h.pageCount !== E.page_count || h.encoding !== E.encoding || h.freelistCount !== E.freelist_count || h.userVersion !== E.user_version)
@@ -119,6 +119,46 @@ async function runStrataTests(S, load) {
         if (missed.length) return `missed ${missed.length} of ${recoverable.length}, e.g. ${JSON.stringify(missed[0])}`;
         const wrong = carved.filter((c) => c.table === "messages" && E.dropped.rows.some((r) => r[2] === c.values[2]));
         if (wrong.length) return `${wrong.length} dropped rows were attributed to messages`;
+      });
+    }
+    if (E.history) {
+      await test(`${name}: without its WAL, the main file holds the older state`, () => {
+        const base = S.open(fx.db);
+        for (const [t, n] of Object.entries(E.baseline)) { const got = [...base.tableRows(t)].length; if (got !== n) return `${t}: ${got} rows, wanted ${n}`; }
+        base.close();
+      });
+      await test(`${name}: WAL replayed as ${E.history.length} transactions; every row change matches sqlite3`, () => {
+        const h = db.history();
+        if (h.problems.length) return h.problems.join("; ");
+        if (h.transactions.length !== E.history.length) return `${h.transactions.length} transactions, wanted ${E.history.length}`;
+        const key = (c) => JSON.stringify(c, (k, v) => (typeof v === "bigint" ? String(v) : v));
+        for (let i = 0; i < E.history.length; i++) {
+          const got = h.transactions[i].changes.map((c) => key([c.table, c.op, c.table === "settings" ? null : c.rowid, c.old, c.new])).sort();
+          const want = E.history[i].map((c) => key(c)).sort();
+          if (got.length !== want.length) return `transaction ${i + 1}: ${got.length} changes, wanted ${want.length}: got ${got.slice(0, 3).join(" ")}`;
+          for (let j = 0; j < got.length; j++) if (got[j] !== want[j]) return `transaction ${i + 1}: ${got[j].slice(0, 150)} ≠ ${want[j].slice(0, 150)}`;
+        }
+      });
+      await test(`${name}: diff between the main file and the WAL-applied database is the net change`, () => {
+        const net = {};
+        for (const tx of E.history) for (const [t, op, rid, o, n] of tx) {
+          const k = t + "|" + (rid ?? JSON.stringify(o || n).slice(0, 12));
+          if (!(k in net)) net[k] = { t, old: o, new: n }; else net[k].new = n;
+        }
+        const want = {};
+        for (const { t, old, new: nw } of Object.values(net)) {
+          const w = (want[t] = want[t] || { added: 0, removed: 0, changed: 0 });
+          if (!old && nw) w.added++; else if (old && !nw) w.removed++; else if (old && nw && JSON.stringify(old) !== JSON.stringify(nw)) w.changed++;
+        }
+        const base = S.open(fx.db);
+        const d = base.diff(db);
+        base.close();
+        for (const t of d.tables) {
+          const w = want[t.table] || { added: 0, removed: 0, changed: 0 };
+          const g = { added: t.added.length, removed: t.removed.length, changed: t.changed.length };
+          if (JSON.stringify(g) !== JSON.stringify(w)) return `${t.table}: ${JSON.stringify(g)}, wanted ${JSON.stringify(w)}`;
+        }
+        if (d.onlyInA.length || d.onlyInB.length) return `tables only on one side: ${d.onlyInA} / ${d.onlyInB}`;
       });
     }
   }

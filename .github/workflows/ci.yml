@@ -1,0 +1,114 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Rust + Python + CLI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Rust tests
+        run: cargo test --release
+      - name: Build CLI and library
+        run: cargo build --release
+      - name: Python tests (against Python's own sqlite3)
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) lib=target/release/libstrata.so ;;
+            macOS) lib=target/release/libstrata.dylib ;;
+            Windows) lib=target/release/strata.dll ;;
+          esac
+          STRATA_LIB="$PWD/$lib" python -m unittest discover -v python/tests
+      - name: CLI smoke test
+        shell: bash
+        run: |
+          s=target/release/strata
+          $s tests/fixtures/big.db info
+          $s tests/fixtures/big.db space
+          $s tests/fixtures/deleted.db recover | tee recover.txt
+          grep -q drafts recover.txt
+          $s tests/fixtures/wal.db history | tee history.txt
+          grep -q "Transaction 7" history.txt
+          cp tests/fixtures/wal.db before.db
+          $s before.db diff tests/fixtures/wal.db
+          $s tests/fixtures/types.db dump t --json | head -c 400
+          $s tests/fixtures/types.db page 1 | head -20
+
+  wasm:
+    name: WebAssembly build + browser test suite in Node
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build strata.wasm
+        run: |
+          cargo build --release --target wasm32-unknown-unknown --lib
+          cp target/wasm32-unknown-unknown/release/strata.wasm strata.wasm
+          ls -l strata.wasm
+      - name: Test suite (same tests as tests/index.html)
+        run: node tests/node.js
+
+  release:
+    name: Release binaries (${{ matrix.target }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, wasm]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lib: libstrata.so, exe: strata }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, lib: libstrata.so, exe: strata }
+          - { os: macos-latest, target: aarch64-apple-darwin, lib: libstrata.dylib, exe: strata }
+          - { os: macos-13, target: x86_64-apple-darwin, lib: libstrata.dylib, exe: strata }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, lib: strata.dll, exe: strata.exe }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package CLI
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/${{ matrix.target }}/release/${{ matrix.exe }} dist/
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then 7z a ../strata-${{ github.ref_name }}-${{ matrix.target }}.zip ${{ matrix.exe }}; else tar czf ../strata-${{ github.ref_name }}-${{ matrix.target }}.tar.gz ${{ matrix.exe }}; fi
+      - name: Python wheel
+        shell: bash
+        run: |
+          cp target/${{ matrix.target }}/release/${{ matrix.lib }} python/strata_sqlite/
+          python -m pip install --upgrade build
+          python -m build --wheel python --outdir wheels
+          ls wheels
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            strata-*.tar.gz
+            strata-*.zip
+            wheels/*.whl

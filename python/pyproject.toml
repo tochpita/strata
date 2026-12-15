@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "strata-sqlite"
+version = "0.2.0"
+description = "Read SQLite files down to the last byte: recover deleted rows and dropped tables, replay the WAL as row-level history, see what takes up space."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.8"
+keywords = ["sqlite", "forensics", "data-recovery", "wal", "dfir", "database"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: Database",
+  "Topic :: System :: Recovery Tools",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+]
+
+[project.urls]
+Homepage = "https://tochpita.github.io/strata/"
+Source = "https://github.com/tochpita/strata"
+
+[tool.setuptools]
+packages = ["strata_sqlite"]
+
+[tool.setuptools.package-data]
+strata_sqlite = ["*.so", "*.dylib", "*.dll"]

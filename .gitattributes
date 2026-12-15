@@ -1,1 +1,5 @@
 *.db binary
+*.db-wal binary
+*.wasm binary
+*.gif binary
+*.png binary

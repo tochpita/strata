@@ -108,3 +108,90 @@ con.execute("delete from messages where id % 5 = 0 or id > 350")
 con.commit(); con.close(); dump(p + ".json", p)
 d = json.load(open(p + ".json")); d["deleted"] = [list(r) for r in deleted]; d["dropped"] = {"name": "drafts", "rows": [[k + 1, a, b] for k, (a, b) in enumerate(drafts)]}; json.dump(d, open(p + ".json", "w"), indent=0)
 for f in sorted(os.listdir(OUT)): print(f, os.path.getsize(os.path.join(OUT, f)))
+
+# ── wal.db + wal.db-wal: a database in WAL mode whose log holds a series of transactions (inserts, updates
+# that make rows move between pages, deletes, CREATE TABLE, DROP TABLE). The expected row-level changes of
+# each transaction come from snapshots taken with sqlite3 itself after every commit.
+def wal_fixture():
+    import shutil, tempfile
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "wal.db")
+    con = sqlite3.connect(path, isolation_level=None)
+    con.execute("pragma journal_mode=wal")
+    con.execute("pragma wal_autocheckpoint=0")
+    con.execute("create table notes (id integer primary key, title text, body text, stars int)")
+    con.execute("create table settings (key text primary key, value text) without rowid")
+    words = "alpha beta gamma delta river stone cloud ember maple quartz lantern harbor".split()
+    con.execute("begin")
+    for i in range(1, 121):
+        con.execute("insert into notes values (?, ?, ?, ?)", (i, f"note {i}", " ".join(random.choice(words) for _ in range(random.randint(8, 30))), random.randint(1, 5)))
+    con.execute("insert into settings values ('theme', 'dark'), ('lang', 'en'), ('font', 'serif')")
+    con.execute("commit")
+    con.execute("pragma wal_checkpoint(truncate)")  # baseline lives in the main file; the WAL starts empty
+
+    def snap():
+        s = {}
+        for (name,) in con.execute("select name from sqlite_schema where type='table' and name not like 'sqlite_%'"):
+            wr = name == "settings"
+            cols = [r[1] for r in con.execute(f'pragma table_info("{name}")')]
+            q = f'select {"key" if wr else "rowid"}, * from "{name}"'
+            s[name] = {json.dumps(enc(r[0])): [enc(v) for v in r[1:]] for r in con.execute(q)}
+            s[name]["__rowid"] = not wr
+        return s
+    def changes(a, b):
+        out = []
+        for t in sorted(set(a) | set(b)):
+            ra, rb = a.get(t, {}), b.get(t, {})
+            rowid = ra.get("__rowid", rb.get("__rowid"))
+            for k in sorted((set(ra) | set(rb)) - {"__rowid"}, key=lambda k: (json.loads(k) if rowid else 0, k)):
+                x, y = ra.get(k), rb.get(k)
+                rid = json.loads(k) if rowid else None
+                if x is not None and y is None: out.append([t, "delete", rid, x, None])
+                elif x is None and y is not None: out.append([t, "insert", rid, None, y])
+                elif x != y: out.append([t, "update", rid, x, y])
+        return out
+
+    base = snap()
+    steps = [
+        ["insert into notes (title, body, stars) values ('shopping', 'milk eggs bread', 3)",
+         "insert into notes (title, body, stars) values ('call mom', 'sunday afternoon', 5)",
+         "insert into notes (title, body, stars) values ('wifi password', 'correct horse battery staple', 4)"],
+        ["update notes set stars = 1 where id in (5, 6)", "update settings set value = 'light' where key = 'theme'"],
+        ["delete from notes where id in (10, 11, 12, 122)"],
+        ["create table tags (id integer primary key, note int, tag text)",
+         "insert into tags (note, tag) values (1, 'home'), (2, 'work')"],
+        # Rows grow, so the b-tree rebalances and rows move between pages: these must show as updates only.
+        ["update notes set body = body || ' ' || replace(hex(randomblob(40)), '0', 'x') where id % 3 = 0"],
+        ["drop table tags"],
+        ["delete from notes where stars = 1", "delete from settings where key = 'font'"],
+    ]
+    history = []
+    prev = base
+    for sqls in steps:
+        con.execute("begin")
+        for q in sqls: con.execute(q)
+        con.execute("commit")
+        cur = snap()
+        history.append(changes(prev, cur))
+        prev = cur
+    for f in ("wal.db", "wal.db-wal"):
+        shutil.copy(os.path.join(tmp, f), os.path.join(OUT, f))
+    exp = {"page_size": con.execute("pragma page_size").fetchone()[0],
+           "page_count": con.execute("pragma page_count").fetchone()[0],
+           "freelist_count": con.execute("pragma freelist_count").fetchone()[0],
+           "encoding": con.execute("pragma encoding").fetchone()[0],
+           "user_version": 0, "objects": [], "tables": {}, "wal": True}
+    for typ, name, tbl, root, sql in con.execute("select type, name, tbl_name, rootpage, sql from sqlite_schema order by rowid"):
+        exp["objects"].append({"type": typ, "name": name, "tbl_name": tbl, "rootpage": root, "sql": sql})
+    for name in ("notes", "settings"):
+        wr = name == "settings"
+        cols = [r[1] for r in con.execute(f'pragma table_info("{name}")')]
+        rows = [[enc(v) for v in r] for r in con.execute(f'select {"" if wr else "rowid, "}* from "{name}"' + ("" if wr else " order by rowid"))]
+        exp["tables"][name] = {"columns": cols, "rowid": not wr, "rows": rows}
+    exp["baseline"] = {t: len([k for k in base[t] if k != "__rowid"]) for t in base}
+    exp["history"] = history
+    json.dump(exp, open(os.path.join(OUT, "wal.db.json"), "w"), indent=0)
+    con.close()
+    print("wal.db:", os.path.getsize(os.path.join(OUT, "wal.db")), "bytes,", os.path.getsize(os.path.join(OUT, "wal.db-wal")), "bytes of WAL,", [len(h) for h in history], "changes per transaction")
+
+wal_fixture()

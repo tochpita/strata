@@ -7,7 +7,7 @@
   const fmtN = (n) => Number(n).toLocaleString("en");
   const pct = (a, b) => (b ? (100 * a) / b : 0);
 
-  let db = null, map = null, fileName = "", colors = new Map(), carved = null;
+  let db = null, map = null, fileName = "", colors = new Map(), carved = null, historyShown = false;
 
   // ── colors: tables in greens/teals/blues, indexes in purples/pinks, stable per name
   const TABLE_HUES = [160, 210, 95, 45, 185, 130, 230, 70];
@@ -31,10 +31,13 @@
     t.textContent = msg; t.className = "toast" + (err ? " err" : ""); t.hidden = false;
     clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.hidden = true), err ? 6000 : 2500);
   }
-  function openBuffer(name, buf) {
+  function openBuffer(name, buf, wal) {
     let d;
-    try { d = S.open(buf); } catch (e) { toast(e.message, true); return false; }
-    db = d; fileName = name; carved = null;
+    try { d = S.open(buf, wal); } catch (e) { toast(e.message, true); return false; }
+    if (db) db.close();
+    db = d; fileName = name; carved = null; historyShown = false;
+    $('#tabs button[data-tab="recover"]').textContent = "Recover";
+    $('#tabs button[data-tab="history"]').innerHTML = db.wal && db.wal.transactions ? `History<span class="cnt">${fmtN(db.wal.transactions)}</span>` : "History";
     map = db.pageMap();
     assignColors();
     $("#welcome").hidden = true; $("#app").hidden = false;
@@ -46,22 +49,29 @@
     show("space");
     return true;
   }
-  async function openFile(f) {
-    if (!f) return;
-    if (f.size > 1.5 * 1073741824) { toast("That file is over 1.5 GB: too large to read in a browser tab.", true); return; }
-    toast(`Reading ${f.name}…`);
-    openBuffer(f.name, new Uint8Array(await f.arrayBuffer()));
+  // One database, optionally with its write-ahead log (name.db + name.db-wal), picked or dropped together.
+  async function openFiles(list) {
+    const files = [...(list || [])].filter((f) => !/-shm$/i.test(f.name));
+    if (!files.length) return;
+    const wal = files.find((f) => /-wal$/i.test(f.name));
+    const main = files.find((f) => f !== wal);
+    if (!main) { toast(`${wal.name} is a write-ahead log. Open it together with its database (select or drop both files).`, true); return; }
+    for (const f of [main, wal]) if (f && f.size > 1.5 * 1073741824) { toast(`${f.name} is over 1.5 GB: too large to read in a browser tab.`, true); return; }
+    toast(`Reading ${main.name}${wal ? " and its WAL" : ""}…`);
+    await S.ready;
+    openBuffer(main.name, new Uint8Array(await main.arrayBuffer()), wal ? new Uint8Array(await wal.arrayBuffer()) : null);
   }
-  $("#file").addEventListener("change", (e) => openFile(e.target.files[0]));
+  $("#file").addEventListener("change", (e) => openFiles(e.target.files));
   $("#sample").addEventListener("click", async () => {
-    const r = await fetch("samples/bookshop.db");
-    openBuffer("bookshop.db (sample)", new Uint8Array(await r.arrayBuffer()));
+    const get = async (u) => new Uint8Array(await (await fetch(u)).arrayBuffer());
+    const [main, wal] = await Promise.all([get("samples/bookshop.db"), get("samples/bookshop.db-wal"), S.ready]);
+    openBuffer("bookshop.db (sample)", main, wal);
   });
   let dragDepth = 0;
   window.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; $("#dropveil").hidden = false; });
   window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("#dropveil").hidden = true; } });
   window.addEventListener("dragover", (e) => e.preventDefault());
-  window.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; $("#dropveil").hidden = true; openFile(e.dataTransfer.files[0]); });
+  window.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; $("#dropveil").hidden = true; openFiles(e.dataTransfer.files); });
 
   // ── tabs
   function show(tab) {
@@ -69,6 +79,7 @@
     document.querySelectorAll(".pane").forEach((p) => (p.hidden = p.id !== "pane-" + tab));
     if (tab === "pages") drawMap();
     if (tab === "recover" && !carved) renderRecover();
+    if (tab === "history" && !historyShown) renderHistory();
     if (tab === "browse") drawGrid();
   }
   document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => show(b.dataset.tab)));
@@ -81,6 +92,7 @@
       ["free pages", fmtN(map.free.pages)], ["journal", h.walMode ? "WAL" : "rollback"], ["auto-vacuum", h.autoVacuum ? (h.incrementalVacuum ? "incremental" : "full") : "off"],
       ["user_version", h.userVersion], ["written by", "SQLite " + h.sqliteVersion],
     ];
+    if (h.wal) kv.splice(5, 0, ["WAL", `${fmtN(h.wal.transactions)} txn${h.wal.transactions === 1 ? "" : "s"}, ${fmtN(h.wal.frames)} frames`]);
     if (h.applicationId) kv.push(["application_id", "0x" + (h.applicationId >>> 0).toString(16)]);
     $("#fileinfo").innerHTML = `<div class="fname">${esc(fileName)}</div><div class="kv">${kv.map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join("")}</div>`;
     const objs = map.objects.slice().sort((a, b) => (a.type === b.type ? b.bytes - a.bytes : a.type === "table" ? -1 : 1));
@@ -355,7 +367,7 @@
       const ms = performance.now() - t0;
       const byTable = new Map();
       for (const c of carved) { if (!byTable.has(c.table)) byTable.set(c.table, []); byTable.get(c.table).push(c); }
-      const intro = `<div class="rec-intro">When SQLite deletes a row it usually doesn't erase it: the space is marked free and reused later. Strata scans that free space (freeblocks inside pages, unallocated gaps, free pages) for byte sequences that decode as a row of one of your tables. <b>${fmtN(carved.length)}</b> record${carved.length === 1 ? "" : "s"} found${ms >= 50 ? ` in ${(ms / 1000).toFixed(1)} s` : ""}${carved.droppedTables && carved.droppedTables.length ? `, including rows of ${carved.droppedTables.length} dropped table${carved.droppedTables.length === 1 ? "" : "s"} (${carved.droppedTables.map((d) => "<b>" + esc(d.originalName) + "</b>").join(", ")}), whose definition${carved.droppedTables.length === 1 ? " was" : "s were"} recovered too` : ""}. Some may be older versions of rows that still exist (an UPDATE also leaves the old copy behind). When the start of a record was overwritten, its header is rebuilt from the table definition and the rowid is shown as "?".</div>`;
+      const intro = `<div class="rec-intro">When SQLite deletes a row it usually doesn't erase it: the space is marked free and reused later. Strata scans that free space (freeblocks inside pages, unallocated gaps, free pages${db.wal ? ", and old page images in the WAL" : ""}) for byte sequences that decode as a row of one of your tables. <b>${fmtN(carved.length)}</b> record${carved.length === 1 ? "" : "s"} found${ms >= 50 ? ` in ${(ms / 1000).toFixed(1)} s` : ""}${carved.droppedTables && carved.droppedTables.length ? `, including rows of ${carved.droppedTables.length} dropped table${carved.droppedTables.length === 1 ? "" : "s"} (${carved.droppedTables.map((d) => "<b>" + esc(d.originalName) + "</b>").join(", ")}), whose definition${carved.droppedTables.length === 1 ? " was" : "s were"} recovered too` : ""}. Some may be older versions of rows that still exist (an UPDATE also leaves the old copy behind). When the start of a record was overwritten, its header is rebuilt from the table definition and the rowid is shown as "?".</div>`;
       const rank = (list) => (list[0].unknown ? 3 : list[0].table === "sqlite_schema" ? 2 : list[0].dropped ? 1 : 0);
       const sections = [...byTable].sort((a, b) => rank(a[1]) - rank(b[1]) || b[1].length - a[1].length).map(([name, list]) => {
         const t = db.schema.find((o) => o.type === "table" && o.name === name) || (carved.droppedTables || []).find((d) => d.name === name) || (name === "sqlite_schema" ? { columns: ["type", "name", "tbl_name", "rootpage", "sql"].map((n) => ({ name: n })) } : null);
@@ -379,6 +391,51 @@
     }, 30);
   }
 
+  // ── History: the WAL replayed transaction by transaction
+  function renderHistory() {
+    historyShown = true;
+    const pane = $("#pane-history"), w = db.header.wal;
+    if (!w) {
+      pane.innerHTML = `<div class="rec-intro">${db.header.walMode ? "<b>This database is in WAL mode, but no <code>-wal</code> file was opened with it.</b> " : ""}History comes from the write-ahead log. In WAL mode, SQLite appends the pages each transaction changes to <code>name.db-wal</code>, and copies them into the main file only at a checkpoint. Open the database together with its <code>-wal</code> file (select both, or drop both at once) and Strata replays every transaction still in the log as row-level inserts, updates and deletes, with the old and new values. The sample has one: click <b>Try the sample</b>.</div>`;
+      return;
+    }
+    pane.innerHTML = `<div class="dim">Replaying the log…</div>`;
+    setTimeout(() => {
+      const t0 = performance.now();
+      let h;
+      try { h = db.history(); } catch (e) { pane.innerHTML = `<div class="problems">${esc(e.message)}</div>`; return; }
+      const ms = performance.now() - t0;
+      const total = h.transactions.reduce((a, t) => a + t.changes.length + t.more, 0);
+      const colsOf = (name) => { const t = db.schema.find((o) => o.type === "table" && o.name === name); return t && t.columns ? t.columns.map((c) => c.name) : null; };
+      const val = (v) => `<span class="${v === null ? "null" : typeof v === "number" ? "num" : ""}">${esc(cellText(v === undefined ? null : v).slice(0, 120))}</span>`;
+      const row = (c) => {
+        const cs = colsOf(c.table);
+        const name = (i) => (cs && cs[i] ? cs[i] : "c" + (i + 1));
+        let body;
+        if (c.op === "update") {
+          const diffs = c.new.map((v, i) => [i, c.old[i], v]).filter(([, a, b]) => cellText(a === undefined ? null : a) !== cellText(b));
+          body = diffs.map(([i, a, b]) => `<b>${esc(name(i))}</b> <s>${val(a)}</s> → ${val(b)}`).join(" · ");
+        } else {
+          const v = c.op === "insert" ? c.new : c.old;
+          body = v.map((x, i) => `<span class="dim">${esc(name(i))}</span> ${val(x)}`).join(" · ");
+        }
+        return `<tr class="${c.op}"><td class="op">${{ insert: "+", update: "~", delete: "−" }[c.op]}</td><td>${esc(c.table)}</td><td class="num">${c.rowid ?? ""}</td><td>${body}</td></tr>`;
+      };
+      const summary = (t) => {
+        const by = {};
+        for (const c of t.changes) { const k = c.table; by[k] = by[k] || { insert: 0, update: 0, delete: 0 }; by[k][c.op]++; }
+        const parts = Object.entries(by).map(([k, n]) => `${esc(k)}: ${[n.insert && `${n.insert} inserted`, n.update && `${n.update} updated`, n.delete && `${n.delete} deleted`].filter(Boolean).join(", ")}`);
+        for (const n of t.created) parts.unshift(`created table <b>${esc(n)}</b>`);
+        for (const n of t.dropped) parts.unshift(`dropped table <b>${esc(n)}</b>`);
+        return parts.join(" · ") || `<span class="dim">no row changes (index, freelist or schema pages only)</span>`;
+      };
+      pane.innerHTML = `<div class="rec-intro">The write-ahead log holds <b>${fmtN(h.transactions.length)}</b> committed transaction${h.transactions.length === 1 ? "" : "s"} that ${h.transactions.length === 1 ? "hasn't" : "haven't"} been checkpointed into the main file yet. Strata applied them one at a time and compared every table each one touched, before and after: <b>${fmtN(total)}</b> row change${total === 1 ? "" : "s"}${ms >= 50 ? `, in ${(ms / 1000).toFixed(1)} s` : ""}. Rows that only moved between pages are not changes. ${w.uncommitted ? `${fmtN(w.uncommitted)} frame${w.uncommitted === 1 ? " belongs" : "s belong"} to a transaction that never committed. ` : ""}${w.stale ? `${fmtN(w.stale)} stale frame${w.stale === 1 ? "" : "s"} from before the last checkpoint ${w.stale === 1 ? "is" : "are"} searched on the Recover tab. ` : ""}Without the WAL, the main file alone shows the database as it was before transaction 1.</div>
+        ${h.problems.length ? `<div class="problems">${h.problems.map(esc).join("<br>")}</div>` : ""}
+        ${h.transactions.map((t) => `<details class="txn" ${t.changes.length && h.transactions.length <= 30 ? "open" : ""}><summary><b>Transaction ${t.number}</b> <span class="dim">· ${t.frames} page${t.frames === 1 ? "" : "s"} written</span> · ${summary(t)}</summary>
+          ${t.changes.length ? `<table class="t hist"><tbody>${t.changes.slice(0, 1000).map(row).join("")}</tbody></table>` : ""}${t.changes.length > 1000 || t.more ? `<div class="dim">… ${fmtN(t.changes.length - Math.min(1000, t.changes.length) + t.more)} more</div>` : ""}</details>`).join("")}`;
+    }, 30);
+  }
+
   // ── Schema
   function renderSchema() {
     const kw = /\b(CREATE|TABLE|INDEX|UNIQUE|VIEW|TRIGGER|VIRTUAL|USING|PRIMARY|KEY|NOT|NULL|DEFAULT|REFERENCES|WITHOUT|ROWID|ON|INTEGER|TEXT|REAL|BLOB|INT|AUTOINCREMENT|CHECK|FOREIGN|BEGIN|END|AFTER|BEFORE|INSERT|UPDATE|DELETE|INTO|VALUES|SELECT|FROM|WHERE|AS|IF|EXISTS|COLLATE|AND|OR)\b/gi;
@@ -389,5 +446,5 @@
     }).join("") || `<div class="dim">Empty schema.</div>`;
   }
 
-  window.strataApp = { openBuffer, show, inspect, loadTable, get db() { return db; }, get map() { return map; }, setHighlight: (h) => { highlight = h; drawMap(); }, renderRecover };
+  window.strataApp = { openBuffer, openFiles, show, inspect, loadTable, get db() { return db; }, get map() { return map; }, setHighlight: (h) => { highlight = h; drawMap(); }, renderRecover, renderHistory };
 })();

@@ -1,0 +1,9 @@
+target/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+python/strata_sqlite/*.dll
+python/strata_sqlite/*.so
+python/strata_sqlite/*.dylib

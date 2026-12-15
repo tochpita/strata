@@ -1,0 +1,29 @@
+[package]
+name = "strata-sqlite"
+version = "0.2.0"
+edition = "2021"
+description = "Read SQLite files down to the last byte: recover deleted rows and dropped tables, replay the WAL as a row-level history, explain what takes up space."
+license = "MIT"
+repository = "https://github.com/tochpita/strata"
+homepage = "https://tochpita.github.io/strata/"
+readme = "README.md"
+keywords = ["sqlite", "forensics", "recovery", "database", "wal"]
+categories = ["database", "command-line-utilities", "parser-implementations"]
+exclude = ["samples/", "tests/fixtures/", "docs/", "*.wasm", "web/"]
+
+# No dependencies. The same code builds the command-line tool, the library, the
+# WebAssembly module behind the web app, and the shared library behind the Python package.
+
+[lib]
+name = "strata"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "strata"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

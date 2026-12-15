@@ -130,3 +130,16 @@ table.t td:first-child { font-family: var(--sans); }
 footer { color: var(--dim); padding: 6px 16px 12px; font-size: 12px; border-top: 1px solid var(--line); }
 footer a { color: var(--dim); }
 @media (max-width: 1000px) { body { height: auto; overflow: visible; } .app { grid-template-columns: 1fr; } aside { max-height: none; } .pagesplit { grid-template-columns: 1fr; } .feats { grid-template-columns: 1fr; } .tag { display: none; } }
+
+/* History */
+details.txn { border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; background: var(--bg2); }
+details.txn > summary { cursor: pointer; padding: 8px 12px; font-size: 13px; list-style-position: inside; }
+details.txn[open] > summary { border-bottom: 1px solid var(--line); }
+table.hist { margin: 0; width: 100%; font-size: 12px; }
+table.hist td { vertical-align: top; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+table.hist td.op { width: 14px; font-weight: 700; text-align: center; font-family: var(--mono, monospace); }
+table.hist tr.insert td.op { color: #3ddc97; }
+table.hist tr.delete td.op { color: #ff4d6a; }
+table.hist tr.update td.op { color: #ffb347; }
+table.hist s { opacity: .6; }
+table.hist .null { color: var(--dim, #8a93a3); font-style: italic; }
