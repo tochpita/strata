@@ -68,6 +68,8 @@ fn main() -> ExitCode {
     }
     match run(&pos, &opts) {
         Ok(()) => ExitCode::SUCCESS,
+        // The reader went away (`strata … | head`): stop quietly, like other command-line tools.
+        Err(e) if e == BROKEN_PIPE => ExitCode::SUCCESS,
         Err(e) => fail(&e),
     }
 }
@@ -126,13 +128,18 @@ fn run(pos: &[String], opts: &Opts) -> Result<(), String> {
         },
         _ => return Err(format!("Unknown command {cmd}. See strata --help.")),
     };
-    r.and_then(|_| o.flush().map_err(|e| e.to_string()))
+    r.and_then(|_| o.flush().map_err(w))
 }
 
 type Out<'a> = BufWriter<io::StdoutLock<'a>>;
 type R = Result<(), String>;
 
+const BROKEN_PIPE: &str = "\0broken pipe";
+
 fn w(e: io::Error) -> String {
+    if e.kind() == io::ErrorKind::BrokenPipe {
+        return BROKEN_PIPE.to_string();
+    }
     e.to_string()
 }
 
