@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strata tests</title>
+<style>
+  body { background: #0f1115; color: #dde1e8; font: 13px/1.6 ui-monospace, Consolas, monospace; padding: 20px; }
+  .ok { color: #5fd08a; } .bad { color: #ff5d6c; } .dim { color: #7d8594; }
+  h1 { font-size: 16px; }
+</style>
+</head>
+<body>
+<h1>Strata test suite</h1>
+<p class="dim">Each fixture database in <code>tests/fixtures</code> was written by SQLite itself (Python's sqlite3, see make_fixtures.py), along with what SQLite says it contains. Strata has to read back exactly the same.</p>
+<div id="summary">running…</div>
+<div id="list"></div>
+<script src="../sqlite.js"></script>
+<script src="runner.js"></script>
+<script>
+  const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  const load = async (name) => ({
+    db: new Uint8Array(await (await fetch("fixtures/" + name)).arrayBuffer()),
+    expected: await (await fetch("fixtures/" + name + ".json")).json(),
+  });
+  (async () => {
+    const t0 = performance.now();
+    const results = await runStrataTests(Strata, load);
+    const ms = performance.now() - t0;
+    const passed = results.filter((r) => r.ok).length;
+    document.getElementById("summary").innerHTML = `<p class="${passed === results.length ? "ok" : "bad"}">${passed} / ${results.length} passed <span class="dim">in ${ms.toFixed(0)} ms</span></p>`;
+    document.getElementById("list").innerHTML = results.map((r) => `<div><span class="${r.ok ? "ok" : "bad"}">${r.ok ? "✓" : "✖"}</span> ${esc(r.name)} <span class="dim">${esc(r.detail)}</span></div>`).join("");
+    window.stTestResults = { passed, total: results.length, ms, failed: results.filter((r) => !r.ok) };
+  })();
+</script>
+</body>
+</html>

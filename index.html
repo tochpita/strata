@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata — open a SQLite file in your browser, down to the last byte</title>
+<meta name="description" content="Drop a SQLite database: browse tables, see what takes up space, inspect every page byte by byte, and recover deleted rows. Nothing is uploaded.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">≋ Strata</span><span class="tag">open a SQLite file in your browser, down to the last byte. Nothing is uploaded.</span></div>
+  <div class="actions">
+    <label class="btn primary">Open a .db file…<input type="file" id="file" hidden></label>
+    <button id="sample">Try the sample</button>
+    <a href="tests/">Tests</a><a href="https://github.com/tochpita/strata">GitHub</a>
+  </div>
+</header>
+
+<div id="welcome" class="welcome">
+  <div class="drop">
+    <div class="big">Drop a SQLite database here</div>
+    <div class="dim">.db, .sqlite, .sqlite3: app databases, browser history, mobile backups, anything in SQLite 3 format</div>
+    <div class="feats">
+      <div><b>Browse</b> every table, filter, export CSV or JSON</div>
+      <div><b>Space</b>: which tables and indexes take up the file, and how much is wasted</div>
+      <div><b>Pages</b>: a map of the whole file; click any page to see its bytes, cell by cell</div>
+      <div><b>Recover</b> deleted rows from free space</div>
+    </div>
+    <div class="dim small">The file is read by JavaScript in this tab, with a from-scratch reader for the SQLite file format. It never leaves your computer.</div>
+  </div>
+</div>
+
+<div id="app" class="app" hidden>
+  <aside>
+    <div id="fileinfo" class="fileinfo"></div>
+    <div class="objhead">Objects</div>
+    <div id="objects" class="objects"></div>
+  </aside>
+  <section class="main">
+    <nav class="tabs" id="tabs">
+      <button data-tab="space" class="on">Space</button>
+      <button data-tab="browse">Browse</button>
+      <button data-tab="pages">Pages</button>
+      <button data-tab="recover">Recover</button>
+      <button data-tab="schema">Schema</button>
+    </nav>
+    <div id="problems" class="problems" hidden></div>
+    <div class="pane" id="pane-space"></div>
+    <div class="pane" id="pane-browse" hidden>
+      <div class="bar"><select id="btable"></select><input id="bfilter" placeholder="filter rows (text in any column)"><span id="bcount" class="dim"></span><span class="grow"></span><button id="csv">Export CSV</button><button id="json">Export JSON</button></div>
+      <div id="grid" class="grid"><div id="gridin"></div></div>
+    </div>
+    <div class="pane" id="pane-pages" hidden>
+      <div class="pagesplit">
+        <div class="mapcol"><div id="legend" class="legend"></div><canvas id="map"></canvas><div id="maphover" class="dim small"></div></div>
+        <div class="inspect" id="inspect"><div class="dim">Click a page on the map.</div></div>
+      </div>
+    </div>
+    <div class="pane" id="pane-recover" hidden></div>
+    <div class="pane" id="pane-schema" hidden></div>
+  </section>
+</div>
+<div id="dropveil" class="dropveil" hidden>Drop to open</div>
+<div id="toast" class="toast" hidden></div>
+<footer>Read-only: Strata never writes to your file. If the database has a <code>-wal</code> file next to it, the newest changes may live there until the next checkpoint. · <a href="https://github.com/tochpita/strata#how-it-works">How it works</a> · MIT licensed</footer>
+<script src="sqlite.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
