@@ -217,6 +217,16 @@ pub fn table_rows_in(pages: &Pages, t: &SchemaObject, f: &mut dyn FnMut(Row)) ->
         return Ok(());
     }
     let ncol = t.columns().len();
+    // A REAL column may store a whole-number value as an integer on disk (it takes less space);
+    // SQLite turns it back into a real when reading it, and so does Strata.
+    let real: Vec<bool> = t.columns().iter().map(|c| schema::affinity(&c.typ) == schema::Affinity::Real).collect();
+    let to_real = move |v: &mut Vec<Value>| {
+        for (i, x) in v.iter_mut().enumerate() {
+            if let (Some(true), Value::Int(n)) = (real.get(i), &*x) {
+                *x = Value::Real(*n as f64);
+            }
+        }
+    };
     if t.without_rowid() {
         // Index-format records: primary key columns first, then the rest in declaration order.
         let cols = t.columns();
@@ -239,6 +249,7 @@ pub fn table_rows_in(pages: &Pages, t: &SchemaObject, f: &mut dyn FnMut(Row)) ->
                 let at = order.get(i).copied().unwrap_or(i);
                 v[at] = x;
             }
+            to_real(&mut v);
             f(Row { rowid: None, values: v, page: r.page, offset: r.offset });
         });
     }
@@ -253,6 +264,7 @@ pub fn table_rows_in(pages: &Pages, t: &SchemaObject, f: &mut dyn FnMut(Row)) ->
                 v[k] = Value::Int(rowid);
             }
         }
+        to_real(&mut v);
         f(Row { rowid: r.rowid, values: v, page: r.page, offset: r.offset });
     })
 }

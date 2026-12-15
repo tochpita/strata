@@ -71,3 +71,13 @@ fn rejects_garbage() {
     assert!(Db::open(b"not a database".repeat(100), None).is_err());
     assert!(Db::open(Vec::new(), None).is_err());
 }
+
+#[test]
+fn real_columns_read_back_as_reals() {
+    // SQLite may store 0.0 or 2.0 in a REAL column as an integer; reading must give a real, as sqlite3 does.
+    let db = open("types.db");
+    let r = db.table("t").unwrap().columns().iter().position(|c| c.name == "r").unwrap();
+    for row in db.table_rows("t").unwrap() {
+        assert!(matches!(row.values[r], strata::Value::Real(_) | strata::Value::Null | strata::Value::Text(_) | strata::Value::Blob(_)), "{:?}", row.values[r]);
+    }
+}
