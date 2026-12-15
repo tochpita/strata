@@ -77,11 +77,12 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lib: libstrata.so, exe: strata }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, lib: libstrata.so, exe: strata }
-          - { os: macos-latest, target: aarch64-apple-darwin, lib: libstrata.dylib, exe: strata }
-          - { os: macos-13, target: x86_64-apple-darwin, lib: libstrata.dylib, exe: strata }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, lib: strata.dll, exe: strata.exe }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lib: libstrata.so, exe: strata, plat: linux_x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, lib: libstrata.so, exe: strata, plat: linux_aarch64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, lib: libstrata.dylib, exe: strata, plat: macosx_11_0_arm64 }
+          # Intel Macs: cross-compiled on the Apple Silicon runner
+          - { os: macos-latest, target: x86_64-apple-darwin, lib: libstrata.dylib, exe: strata, plat: macosx_10_12_x86_64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, lib: strata.dll, exe: strata.exe, plat: win_amd64 }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -103,8 +104,11 @@ jobs:
         shell: bash
         run: |
           cp target/${{ matrix.target }}/release/${{ matrix.lib }} python/strata_sqlite/
-          python -m pip install --upgrade build
-          python -m build --wheel python --outdir wheels
+          python -m pip install --upgrade build wheel
+          python -m build --wheel python --outdir raw
+          # The package is pure Python plus a C-ABI library, so one wheel serves every Python 3 version.
+          python -m wheel tags --python-tag py3 --abi-tag none --platform-tag ${{ matrix.plat }} --remove raw/*.whl
+          mkdir -p wheels && mv raw/*.whl wheels/
           ls wheels
       - uses: softprops/action-gh-release@v2
         with:
